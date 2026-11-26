@@ -12,11 +12,16 @@ jobs:
       - name: کوڈ حاصل کریں
         uses: actions/checkout@v4
 
-      - name: ZIP فائل کھولیں
+      - name: ZIP فائل کھولیں اور فائلیں چیک کریں
         run: |
           unzip -o nazara.zip -d extracted
-          if [ -d "extracted/nazara" ]; then
-            cp -r extracted/nazara/* .
+          echo "=== Extracted Files ==="
+          find extracted -maxdepth 3
+          GRADLE_FILE=$(find extracted -name "gradlew" | head -n 1)
+          if [ -n "$GRADLE_FILE" ]; then
+            PROJECT_DIR=$(dirname "$GRADLE_FILE")
+            echo "Found Android project in: $PROJECT_DIR"
+            cp -r "$PROJECT_DIR"/* .
           else
             cp -r extracted/* .
           fi
@@ -29,7 +34,7 @@ jobs:
           find . -type f \( -name "*.kt" -o -name "*.java" -o -name "*.xml" -o -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.html" \) -exec sed -i "s|https://[^\"]*privacy[^\"]*|$P_URL|g" {} +
           find . -type f \( -name "*.kt" -o -name "*.java" -o -name "*.xml" -o -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.html" \) -exec sed -i "s|https://[^\"]*terms[^\"]*|$T_URL|g" {} +
 
-      - name: جاوا 17 سیٹ اپ کریں
+      - name: جاوا اور نوڈ سیٹ اپ کریں
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -41,7 +46,7 @@ jobs:
             chmod +x gradlew
             ./gradlew assembleDebug bundleRelease || ./gradlew assembleDebug
           else
-            echo "Gradle wrapper not found"
+            echo "=== Root directory contents ==="
             ls -la
           fi
 
