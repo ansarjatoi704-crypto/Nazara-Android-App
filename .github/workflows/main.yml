@@ -1,0 +1,48 @@
+name: Build Real Nazara Android App
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: ریپوزیٹری ڈاؤن لوڈ کریں
+        uses: actions/checkout@v4
+
+      - name: nazara.zip فائل کھولیں
+        run: |
+          mkdir -p app_source
+          unzip -q nazara.zip -d app_source
+          if [ $(ls -1 app_source | wc -l) -eq 1 ] && [ -d "app_source/$(ls -1 app_source)" ]; then
+            SUBDIR=$(ls -1 app_source)
+            mv app_source/"$SUBDIR"/* app_source/
+            rmdir app_source/"$SUBDIR"
+          fi
+
+      - name: Java 21 سیٹ اپ کریں
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Gradle سیٹ اپ کریں
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: اصلی APK اور AAB فائلیں بنائیں
+        working-directory: ./app_source
+        run: gradle assembleDebug bundleRelease
+
+      - name: تیار ایپ محفوظ کریں
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nazara-Real-App
+          path: |
+            app_source/app/build/outputs/apk/debug/*.apk
+            app_source/app/build/outputs/bundle/release/*.aab
+            
