@@ -1,0 +1,204 @@
+name: Nazara Release Build (AAB, APK & Keystore)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Release AAB, APK & Keystore
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP into ./nazara_extracted
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf ./nazara_extracted
+          mkdir -p ./nazara_extracted
+
+          ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" -not -path "./nazara_extracted/*" | head -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Unzipping $ZIP_FILE into ./nazara_extracted..."
+            unzip -q -o "$ZIP_FILE" -d ./nazara_extracted
+
+            if [ ! -f "./nazara_extracted/settings.gradle.kts" ]; then
+              FOUND_SETTINGS=$(find ./nazara_extracted -maxdepth 3 -type f -name "settings.gradle.kts" | head -n 1 || true)
+              if [ -n "$FOUND_SETTINGS" ]; then
+                INNER_DIR=$(dirname "$FOUND_SETTINGS")
+                echo "Flattening project root from $INNER_DIR into ./nazara_extracted..."
+                shopt -s dotglob
+                mv "$INNER_DIR"/* ./nazara_extracted/
+              fi
+            fi
+          else
+            echo "No *.zip file found in repository root; copying checked-out project into ./nazara_extracted..."
+            shopt -s dotglob
+            for item in *; do
+              if [ "$item" != "nazara_extracted" ] && [ "$item" != ".git" ]; then
+                cp -a "$item" ./nazara_extracted/
+              fi
+            done
+          fi
+
+          # Clean stale build artifacts, macOS metadata, and XML BOM/prolog issues from extracted ZIP
+          rm -rf ./nazara_extracted/__MACOSX ./nazara_extracted/.gradle ./nazara_extracted/build ./nazara_extracted/app/build
+          find ./nazara_extracted -type f \( -name "._*" -o -name ".DS_Store" \) -delete
+          find ./nazara_extracted/app/src -path "*/res/values*/*" -type f ! -name "*.xml" -delete
+
+          repair_xml() {
+            local target="$1"
+            local content="$2"
+            if ! python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" "$target" >/dev/null 2>&1; then
+              echo "Repairing empty/corrupted $target..."
+              mkdir -p "$(dirname "$target")"
+              printf '%s\n' "$content" > "$target"
+            fi
+          }
+
+          repair_xml "./nazara_extracted/app/src/main/res/values/firebase_applet_config.xml" '<?xml version="1.0" encoding="utf-8" standalone="no"?><resources><string name="recaptcha_site_key" translatable="false">6LfI4DQuAAAAAFmlOF8SgBnCnsTyXz75Pf81fObg</string></resources>'
+          repair_xml "./nazara_extracted/app/src/main/res/xml/file_paths.xml" '<?xml version="1.0" encoding="utf-8"?><paths><cache-path name="nazara_cache" path="." /><files-path name="nazara_files" path="." /></paths>'
+          repair_xml "./nazara_extracted/app/src/main/res/xml/backup_rules.xml" '<?xml version="1.0" encoding="utf-8"?><full-backup-content />'
+          repair_xml "./nazara_extracted/app/src/main/res/xml/data_extraction_rules.xml" '<?xml version="1.0" encoding="utf-8"?><data-extraction-rules><cloud-backup /></data-extraction-rules>'
+          repair_xml "./nazara_extracted/app/src/main/res/values/themes.xml" '<?xml version="1.0" encoding="utf-8"?><resources><style name="Theme.Nazara" parent="android:Theme.DeviceDefault.NoActionBar"><item name="android:windowBackground">@color/black</item><item name="android:statusBarColor">@android:color/transparent</item><item name="android:navigationBarColor">@color/black</item></style></resources>'
+          repair_xml "./nazara_extracted/app/src/main/res/values/colors.xml" '<?xml version="1.0" encoding="utf-8"?><resources><color name="purple_200">#FFBB86FC</color><color name="purple_500">#FF6200EE</color><color name="purple_700">#FF3700B3</color><color name="teal_200">#FF03DAC5</color><color name="teal_700">#FF018786</color><color name="black">#FF000000</color><color name="white">#FFFFFFFF</color></resources>'
+          repair_xml "./nazara_extracted/app/src/main/res/drawable/ic_launcher_background.xml" '<?xml version="1.0" encoding="utf-8"?><shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle"><solid android:color="#000000" /></shape>'
+          repair_xml "./nazara_extracted/app/src/main/res/drawable/ic_launcher_foreground.xml" '<?xml version="1.0" encoding="utf-8"?><layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item android:width="66dp" android:height="66dp" android:drawable="@drawable/img_nazara_icon" android:gravity="center" /></layer-list>'
+          repair_xml "./nazara_extracted/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" '<?xml version="1.0" encoding="utf-8"?><adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/ic_launcher_background" /><foreground android:drawable="@drawable/ic_launcher_foreground" /><monochrome android:drawable="@drawable/ic_launcher_foreground" /></adaptive-icon>'
+          repair_xml "./nazara_extracted/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml" '<?xml version="1.0" encoding="utf-8"?><adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/ic_launcher_background" /><foreground android:drawable="@drawable/ic_launcher_foreground" /><monochrome android:drawable="@drawable/ic_launcher_foreground" /></adaptive-icon>'
+
+          # Repair or remove empty/corrupted test & androidTest XMLs (not shipped in Release APK/AAB)
+          for test_dir in "./nazara_extracted/app/src/test" "./nazara_extracted/app/src/androidTest"; do
+            if [ -d "$test_dir" ]; then
+              while IFS= read -r txml; do
+                if ! python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" "$txml" >/dev/null 2>&1; then
+                  if [ "$(basename "$txml")" = "AndroidManifest.xml" ]; then
+                    echo "Repairing empty test manifest: $txml"
+                    printf '<?xml version="1.0" encoding="utf-8"?>\n<manifest />\n' > "$txml"
+                  else
+                    echo "Removing empty/invalid test XML: $txml"
+                    rm -f "$txml"
+                  fi
+                fi
+              done < <(find "$test_dir" -type f -name "*.xml")
+            fi
+          done
+
+          # Clean BOM/prolog junk and validate ALL main XML, Kotlin, and JSON files in one pass
+          HAS_BROKEN=0
+          while IFS= read -r xml_file; do
+            if ! python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" "$xml_file" >/dev/null 2>&1; then
+              echo "Cleaning BOM/prolog junk in $xml_file..."
+              python3 -c "import sys; p=sys.argv[1]; s=open(p,'rb').read().decode('utf-8','ignore').lstrip('\ufeff'); i=s.find('<'); open(p,'w',encoding='utf-8',newline='\n').write(s[i:] if i>=0 else s)" "$xml_file"
+              if ! python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" "$xml_file" >/dev/null 2>&1; then
+                echo "::error::Invalid or empty XML file in ZIP: $xml_file"
+                HAS_BROKEN=1
+              fi
+            fi
+          done < <(find ./nazara_extracted/app/src/main -type f -name "*.xml")
+
+          while IFS= read -r empty_file; do
+            echo "::error::Empty (0-byte) file in ZIP: $empty_file"
+            HAS_BROKEN=1
+          done < <(find ./nazara_extracted/app/src/main ./nazara_extracted/app/google-services.json -type f -empty 2>/dev/null || true)
+
+          if [ "$HAS_BROKEN" -ne 0 ]; then
+            echo "::error::Your uploaded ZIP contains empty/corrupted files listed above. Please delete nazara (2).zip on GitHub and export a fresh ZIP or use Push to GitHub from AI Studio."
+            exit 1
+          fi
+
+          for required_file in "settings.gradle.kts" "build.gradle.kts" "gradle/libs.versions.toml" "app/build.gradle.kts"; do
+            if [ ! -f "./nazara_extracted/$required_file" ]; then
+              echo "::error::Missing required file ./nazara_extracted/$required_file"
+              ls -la ./nazara_extracted
+              exit 1
+            fi
+          done
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$SDK_DIR/licenses"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          validate-wrappers: false
+
+      - name: Prepare Debug & Release Keystores
+        working-directory: ./nazara_extracted
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -noprompt -v -keystore debug.keystore -storepass android \
+                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+          if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+            echo "KEYSTORE_PATH=$PWD/release.keystore" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${{ secrets.STORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            rm -f release.keystore
+            keytool -genkeypair -noprompt -v -keystore release.keystore -storepass nazara_release_pass \
+              -alias upload -keypass nazara_release_pass -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Nazara CI,O=Nazara,C=PK"
+            echo "KEYSTORE_PATH=$PWD/release.keystore" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=nazara_release_pass" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=nazara_release_pass" >> "$GITHUB_ENV"
+            printf 'Keystore file: release.keystore\nKey alias: upload\nStore password: nazara_release_pass\nKey password: nazara_release_pass\n' > keystore-info.txt
+          fi
+
+      - name: Build Release AAB and APK
+        working-directory: ./nazara_extracted
+        run: gradle :app:bundleRelease :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nazara-release-aab
+          path: ./nazara_extracted/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nazara-release-apk
+          path: ./nazara_extracted/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release Keystore Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nazara-release-keystore
+          path: |
+            ./nazara_extracted/release.keystore
+            ./nazara_extracted/keystore-info.txt
+          if-no-files-found: warn
